@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from html import escape
+from urllib.parse import urlparse
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
@@ -16,12 +17,35 @@ from bot.config import Config, TEAMS, TEAMS_BY_KEY
 from bot.database import Database
 from bot.keyboards import (
     admin_back_keyboard,
+    admin_broadcast_back_to_preview_keyboard,
+    admin_broadcast_preview_keyboard,
     admin_main_keyboard,
     admin_manual_target_keyboard,
     admin_pending_keyboard,
     admin_teams_keyboard,
+    broadcast_message_keyboard,
 )
 from bot.services import MAX_TAG_LENGTH, apply_member_tag
+
+MAX_BUTTON_TEXT_LENGTH = 64
+ALLOWED_BUTTON_URL_SCHEMES = frozenset({"http", "https", "tg"})
+
+
+def _normalize_button_url(raw: str) -> str | None:
+    """Validate and normalize an inline button URL for Telegram."""
+    url = raw.strip()
+    if not url or any(ch.isspace() for ch in url):
+        return None
+    if url.lower().startswith(("t.me/", "telegram.me/", "www.")):
+        url = f"https://{url}"
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ALLOWED_BUTTON_URL_SCHEMES:
+        return None
+    if not parsed.netloc:
+        return None
+    if parsed.scheme.lower() in {"http", "https"} and "." not in parsed.netloc:
+        return None
+    return url
 
 
 class AdminStates(StatesGroup):
@@ -31,6 +55,9 @@ class AdminStates(StatesGroup):
     waiting_invite_link = State()
     waiting_broadcast_topic = State()
     waiting_broadcast_text = State()
+    waiting_broadcast_btn_text = State()
+    waiting_broadcast_btn_url = State()
+    confirming_broadcast = State()
 
 
 class IsAdminFilter(BaseFilter):
@@ -418,10 +445,54 @@ def create_admin_router(admin_ids: frozenset[int]) -> Router:
             "🔓 تغییر گروه آزاد شد." if new_val == "1" else "🔒 تغییر گروه قفل شد."
         )
 
+    async def _send_broadcast_preview(
+        target_message: Message, state: FSMContext
+    ) -> bool:
+        """Render the exact broadcast message preview followed by confirm/edit controls."""
+        data = await state.get_data()
+        topic_id = data.get("broadcast_topic_id")
+        text = data.get("broadcast_text")
+        buttons: list[dict[str, str]] = list(data.get("broadcast_buttons") or [])
+        if topic_id is None or not text:
+            await state.clear()
+            await target_message.answer(
+                "⚠️ اطلاعات پیام برای پیش‌نمایش پیدا نشد. لطفاً دوباره شروع کنید.",
+                reply_markup=admin_back_keyboard(),
+            )
+            return False
+
+        await state.set_state(AdminStates.confirming_broadcast)
+        preview_markup = broadcast_message_keyboard(buttons)
+        try:
+            await target_message.answer(text, reply_markup=preview_markup)
+        except TelegramAPIError as exc:
+            await state.set_state(AdminStates.waiting_broadcast_text)
+            await target_message.answer(
+                f"⚠️ پیش‌نمایش پیام با خطا مواجه شد (لطفاً متن یا لینک‌ها را بررسی کنید):\n"
+                f"<code>{escape(str(exc))}</code>\n\n"
+                "📝 متن جدید پیام را ارسال کنید:",
+                reply_markup=admin_back_keyboard(),
+            )
+            return False
+
+        topic_label = "General (0)" if int(topic_id) == 0 else str(topic_id)
+        control_text = (
+            "👁 <b>پیش‌نمایش پیام آماده ارسال</b>\n\n"
+            f"• تاپیک مقصد: <code>{escape(topic_label)}</code>\n"
+            f"• دکمه‌های شیشه‌ای: <b>{len(buttons)}</b>\n\n"
+            "پیام بالا دقیقاً به همین شکل در گروه ارسال می‌شود. می‌توانید دکمه شیشه‌ای لینک‌دار اضافه کنید یا ارسال را تایید نمایید:"
+        )
+        await target_message.answer(
+            control_text,
+            reply_markup=admin_broadcast_preview_keyboard(has_buttons=bool(buttons)),
+        )
+        return True
+
     @router.callback_query(F.data == "admin:broadcast")
     async def cb_admin_broadcast(
         callback: CallbackQuery, state: FSMContext
     ) -> None:
+        await state.clear()
         await state.set_state(AdminStates.waiting_broadcast_topic)
         if callback.message is not None:
             await callback.message.edit_text(
@@ -441,42 +512,180 @@ def create_admin_router(admin_ids: frozenset[int]) -> Router:
             await message.answer("❌ لطفاً آیدی عددی تاپیک (یا 0) را ارسال کنید.")
             return
 
-        await state.update_data(broadcast_topic_id=topic_id)
+        await state.update_data(
+            broadcast_topic_id=topic_id,
+            broadcast_text="",
+            broadcast_buttons=[],
+        )
         await state.set_state(AdminStates.waiting_broadcast_text)
         await message.answer(
-            "📝 حالا متن پیام ارسالی به تاپیک را بفرستید:",
+            "📝 حالا متن پیام ارسالی به تاپیک را بفرستید:\n"
+            "<i>(بعد از ارسال متن، می‌توانید دکمه شیشه‌ای لینک‌دار اضافه کنید و پیش‌نمایش را تایید نمایید.)</i>",
             reply_markup=admin_back_keyboard(),
         )
 
     @router.message(AdminStates.waiting_broadcast_text)
     async def handle_broadcast_text(
-        message: Message, state: FSMContext, bot: Bot, config: Config
+        message: Message, state: FSMContext
     ) -> None:
-        data = await state.get_data()
-        topic_id = int(data["broadcast_topic_id"])
-        text = message.text or ""
-        if not text.strip():
+        raw_text = message.text or ""
+        if not raw_text.strip():
             await message.answer("❌ متن پیام نمی‌تواند خالی باشد.")
             return
 
+        text = (
+            message.html_text
+            if getattr(message, "entities", None)
+            else raw_text
+        )
+        await state.update_data(broadcast_text=text)
+        await _send_broadcast_preview(message, state)
+
+    @router.callback_query(F.data == "admin:broadcast:add_btn")
+    async def cb_broadcast_add_btn(
+        callback: CallbackQuery, state: FSMContext
+    ) -> None:
+        data = await state.get_data()
+        if not data.get("broadcast_text"):
+            await callback.answer("⚠️ ابتدا متن پیام را وارد کنید.", show_alert=True)
+            return
+
+        await state.set_state(AdminStates.waiting_broadcast_btn_text)
+        if callback.message is not None:
+            await callback.message.edit_text(
+                "🔤 متن روی دکمه شیشه‌ای را ارسال کنید (مثلاً: <code>مشاهده ویدیو</code> یا <code>ورود به کانال</code>):",
+                reply_markup=admin_broadcast_back_to_preview_keyboard(),
+            )
+        await callback.answer()
+
+    @router.message(AdminStates.waiting_broadcast_btn_text)
+    async def handle_broadcast_btn_text(
+        message: Message, state: FSMContext
+    ) -> None:
+        btn_text = (message.text or "").strip()
+        if not btn_text:
+            await message.answer("❌ متن دکمه نمی‌تواند خالی باشد.")
+            return
+        if len(btn_text) > MAX_BUTTON_TEXT_LENGTH:
+            await message.answer(
+                f"❌ متن دکمه نباید بیشتر از {MAX_BUTTON_TEXT_LENGTH} کاراکتر باشد."
+            )
+            return
+
+        await state.update_data(pending_btn_text=btn_text)
+        await state.set_state(AdminStates.waiting_broadcast_btn_url)
+        await message.answer(
+            f"🔗 حالا لینک (URL) دکمه «<b>{escape(btn_text)}</b>» را بفرستید:\n"
+            "<i>مثال: https://t.me/your_channel یا https://example.com</i>",
+            reply_markup=admin_broadcast_back_to_preview_keyboard(),
+        )
+
+    @router.message(AdminStates.waiting_broadcast_btn_url)
+    async def handle_broadcast_btn_url(
+        message: Message, state: FSMContext
+    ) -> None:
+        normalized_url = _normalize_button_url(message.text or "")
+        if normalized_url is None:
+            await message.answer(
+                "❌ لینک معتبر نیست. لطفاً لینکی که با <code>https://</code>، <code>http://</code> یا <code>tg://</code> شروع می‌شود ارسال کنید."
+            )
+            return
+
+        data = await state.get_data()
+        btn_text = str(data.get("pending_btn_text") or "").strip()
+        if not btn_text:
+            await _send_broadcast_preview(message, state)
+            return
+
+        buttons: list[dict[str, str]] = list(data.get("broadcast_buttons") or [])
+        buttons.append({"text": btn_text, "url": normalized_url})
+        await state.update_data(broadcast_buttons=buttons, pending_btn_text=None)
+        await _send_broadcast_preview(message, state)
+
+    @router.callback_query(F.data == "admin:broadcast:clear_btns")
+    async def cb_broadcast_clear_btns(
+        callback: CallbackQuery, state: FSMContext
+    ) -> None:
+        await state.update_data(broadcast_buttons=[], pending_btn_text=None)
+        if callback.message is not None:
+            await _send_broadcast_preview(callback.message, state)
+        await callback.answer("🗑 دکمه‌های شیشه‌ای حذف شدند.")
+
+    @router.callback_query(F.data == "admin:broadcast:edit_text")
+    async def cb_broadcast_edit_text(
+        callback: CallbackQuery, state: FSMContext
+    ) -> None:
+        data = await state.get_data()
+        if data.get("broadcast_topic_id") is None:
+            await callback.answer("⚠️ نشست ارسال منقضی شده است.", show_alert=True)
+            return
+
+        await state.set_state(AdminStates.waiting_broadcast_text)
+        if callback.message is not None:
+            await callback.message.edit_text(
+                "✏️ متن جدید پیام را ارسال کنید (دکمه‌های شیشه‌ای فعلی حفظ می‌شوند):",
+                reply_markup=admin_broadcast_back_to_preview_keyboard(),
+            )
+        await callback.answer()
+
+    @router.callback_query(F.data == "admin:broadcast:preview")
+    async def cb_broadcast_back_preview(
+        callback: CallbackQuery, state: FSMContext
+    ) -> None:
+        await state.update_data(pending_btn_text=None)
+        if callback.message is not None:
+            await _send_broadcast_preview(callback.message, state)
+        await callback.answer()
+
+    @router.callback_query(F.data == "admin:broadcast:cancel")
+    async def cb_broadcast_cancel(
+        callback: CallbackQuery, state: FSMContext, db: Database, config: Config
+    ) -> None:
+        await state.clear()
+        text, allow_change = await _admin_home_text(db, config)
+        if callback.message is not None:
+            await callback.message.edit_text(
+                text, reply_markup=admin_main_keyboard(allow_change)
+            )
+        await callback.answer("❌ ارسال پیام لغو شد.")
+
+    @router.callback_query(F.data == "admin:broadcast:confirm")
+    async def cb_broadcast_confirm(
+        callback: CallbackQuery, state: FSMContext, bot: Bot, config: Config
+    ) -> None:
+        data = await state.get_data()
+        topic_id = data.get("broadcast_topic_id")
+        text = data.get("broadcast_text")
+        buttons: list[dict[str, str]] = list(data.get("broadcast_buttons") or [])
+        if topic_id is None or not text:
+            await state.clear()
+            await callback.answer("⚠️ پیامی برای ارسال آماده نیست.", show_alert=True)
+            return
+
+        await state.clear()
+        reply_markup = broadcast_message_keyboard(buttons)
         try:
             await bot.send_message(
                 chat_id=config.group_id,
                 text=text,
-                message_thread_id=topic_id if topic_id > 0 else None,
+                message_thread_id=int(topic_id) if int(topic_id) > 0 else None,
+                reply_markup=reply_markup,
             )
         except TelegramAPIError as exc:
-            await state.clear()
-            await message.answer(
-                f"⚠️ ارسال پیام به تاپیک ناموفق بود: <code>{escape(str(exc))}</code>",
-                reply_markup=admin_back_keyboard(),
-            )
+            if callback.message is not None:
+                await callback.message.edit_text(
+                    f"⚠️ ارسال پیام به تاپیک ناموفق بود: <code>{escape(str(exc))}</code>",
+                    reply_markup=admin_back_keyboard(),
+                )
+            await callback.answer("❌ ارسال ناموفق بود.", show_alert=True)
             return
 
-        await state.clear()
-        await message.answer(
-            f"✅ پیام با موفقیت به تاپیک <code>{topic_id}</code> ارسال شد.",
-            reply_markup=admin_back_keyboard(),
-        )
+        btn_note = f" (با {len(buttons)} دکمه شیشه‌ای)" if buttons else ""
+        if callback.message is not None:
+            await callback.message.edit_text(
+                f"✅ پیام{btn_note} با موفقیت به تاپیک <code>{int(topic_id)}</code> ارسال شد.",
+                reply_markup=admin_back_keyboard(),
+            )
+        await callback.answer("✅ پیام ارسال شد!")
 
     return router

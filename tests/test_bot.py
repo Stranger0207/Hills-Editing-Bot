@@ -9,10 +9,18 @@ import pytest
 import pytest_asyncio
 from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, Message, User
 
 from bot.config import Config, TEAMS, TEAMS_BY_KEY
 from bot.database import Database
+from bot.handlers.admin import (
+    AdminStates,
+    _normalize_button_url,
+    create_admin_router,
+)
 from bot.handlers.group import create_group_router
 from bot.handlers.user import (
     NOT_MEMBER_TEXT,
@@ -396,4 +404,135 @@ async def test_join_handles_delete_error_and_ignores_bots(
     # Bot joining via chat_member is also ignored
     bot.send_message.reset_mock()
     await chat_member_handler(_make_chat_member_event(config.group_id, other_bot), bot, db, config)
+    bot.send_message.assert_not_awaited()
+
+
+def test_normalize_button_url():
+    assert _normalize_button_url("https://t.me/hills_edit") == "https://t.me/hills_edit"
+    assert _normalize_button_url("t.me/hills_edit") == "https://t.me/hills_edit"
+    assert _normalize_button_url("tg://resolve?domain=hills") == "tg://resolve?domain=hills"
+    assert _normalize_button_url("javascript:alert(1)") is None
+    assert _normalize_button_url("not a url") is None
+    assert _normalize_button_url("https://localhost") is None
+
+
+def _get_admin_handlers(admin_ids: frozenset[int]) -> dict[str, object]:
+    router = create_admin_router(admin_ids)
+    handlers: dict[str, object] = {}
+    for h in router.message.handlers:
+        handlers[h.callback.__name__] = h.callback
+    for h in router.callback_query.handlers:
+        handlers[h.callback.__name__] = h.callback
+    return handlers
+
+
+@pytest.mark.asyncio
+async def test_admin_broadcast_with_link_button_preview_and_confirm(
+    db: Database, config: Config
+):
+    admin = _make_user(900001, username="admin", full_name="Admin")
+    storage = MemoryStorage()
+    state = FSMContext(
+        storage=storage,
+        key=StorageKey(bot_id=1, chat_id=admin.id, user_id=admin.id),
+    )
+    handlers = _get_admin_handlers(config.admin_ids)
+    bot = AsyncMock()
+    bot.send_message = AsyncMock()
+
+    # 1. Start broadcast flow
+    cb_start = _make_callback(admin, "admin:broadcast")
+    cb_start.message.edit_text = AsyncMock()
+    await handlers["cb_admin_broadcast"](cb_start, state)
+    assert await state.get_state() == AdminStates.waiting_broadcast_topic.state
+
+    # 2. Enter topic ID
+    topic_msg = _make_private_message(admin, "42")
+    await handlers["handle_broadcast_topic"](topic_msg, state)
+    assert await state.get_state() == AdminStates.waiting_broadcast_text.state
+
+    # 3. Enter message text -> preview shown, NOT sent to group yet
+    text_msg = _make_private_message(admin, "چالش جدید تدوین شروع شد!")
+    text_msg.entities = None
+    await handlers["handle_broadcast_text"](text_msg, state)
+    assert await state.get_state() == AdminStates.confirming_broadcast.state
+    bot.send_message.assert_not_awaited()
+    assert text_msg.answer.await_count == 2
+    assert text_msg.answer.call_args_list[0].args[0] == "چالش جدید تدوین شروع شد!"
+    assert text_msg.answer.call_args_list[0].kwargs["reply_markup"] is None
+
+    # 4. Click "Add inline link button"
+    cb_add = _make_callback(admin, "admin:broadcast:add_btn")
+    cb_add.message.edit_text = AsyncMock()
+    await handlers["cb_broadcast_add_btn"](cb_add, state)
+    assert await state.get_state() == AdminStates.waiting_broadcast_btn_text.state
+
+    # 5. Enter button label
+    btn_text_msg = _make_private_message(admin, "شرکت در چالش 🎬")
+    await handlers["handle_broadcast_btn_text"](btn_text_msg, state)
+    assert await state.get_state() == AdminStates.waiting_broadcast_btn_url.state
+
+    # 6. Invalid URL is rejected without leaving state
+    bad_url_msg = _make_private_message(admin, "invalid link")
+    await handlers["handle_broadcast_btn_url"](bad_url_msg, state)
+    assert await state.get_state() == AdminStates.waiting_broadcast_btn_url.state
+
+    # 7. Valid URL updates preview with actual inline URL button
+    good_url_msg = _make_private_message(admin, "t.me/hills_editing")
+    await handlers["handle_broadcast_btn_url"](good_url_msg, state)
+    assert await state.get_state() == AdminStates.confirming_broadcast.state
+    bot.send_message.assert_not_awaited()
+    assert good_url_msg.answer.await_count == 2
+    preview_markup = good_url_msg.answer.call_args_list[0].kwargs["reply_markup"]
+    assert preview_markup is not None
+    assert preview_markup.inline_keyboard[0][0].text == "شرکت در چالش 🎬"
+    assert preview_markup.inline_keyboard[0][0].url == "https://t.me/hills_editing"
+
+    # 8. Confirm broadcast -> sent to target topic with inline button
+    cb_confirm = _make_callback(admin, "admin:broadcast:confirm")
+    cb_confirm.message.edit_text = AsyncMock()
+    await handlers["cb_broadcast_confirm"](cb_confirm, state, bot, config)
+
+    assert await state.get_state() is None
+    bot.send_message.assert_awaited_once()
+    sent_kwargs = bot.send_message.call_args.kwargs
+    assert sent_kwargs["chat_id"] == config.group_id
+    assert sent_kwargs["message_thread_id"] == 42
+    assert sent_kwargs["text"] == "چالش جدید تدوین شروع شد!"
+    sent_btn = sent_kwargs["reply_markup"].inline_keyboard[0][0]
+    assert sent_btn.text == "شرکت در چالش 🎬"
+    assert sent_btn.url == "https://t.me/hills_editing"
+
+
+@pytest.mark.asyncio
+async def test_admin_broadcast_cancel_and_clear_buttons(
+    db: Database, config: Config
+):
+    admin = _make_user(900001, username="admin", full_name="Admin")
+    storage = MemoryStorage()
+    state = FSMContext(
+        storage=storage,
+        key=StorageKey(bot_id=1, chat_id=admin.id, user_id=admin.id),
+    )
+    handlers = _get_admin_handlers(config.admin_ids)
+    bot = AsyncMock()
+    bot.send_message = AsyncMock()
+
+    await state.update_data(
+        broadcast_topic_id=0,
+        broadcast_text="اعلان مهم",
+        broadcast_buttons=[{"text": "لینک", "url": "https://example.com"}],
+    )
+
+    # Clear buttons re-renders preview without markup
+    cb_clear = _make_callback(admin, "admin:broadcast:clear_btns")
+    await handlers["cb_broadcast_clear_btns"](cb_clear, state)
+    assert cb_clear.message.answer.call_args_list[0].kwargs["reply_markup"] is None
+    assert (await state.get_data())["broadcast_buttons"] == []
+
+    # Cancel clears state and does not send message to group
+    cb_cancel = _make_callback(admin, "admin:broadcast:cancel")
+    cb_cancel.message.edit_text = AsyncMock()
+    await handlers["cb_broadcast_cancel"](cb_cancel, state, db, config)
+    assert await state.get_state() is None
     bot.send_message.assert_not_awaited()

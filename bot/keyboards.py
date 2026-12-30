@@ -190,3 +190,82 @@ def admin_manual_target_keyboard(target_user_id: int) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🔙 بازگشت به پنل", callback_data="admin:home")]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def broadcast_message_keyboard(
+    buttons: list[dict[str, str]],
+) -> InlineKeyboardMarkup | None:
+    """Build inline URL keyboard attached to an admin broadcast message."""
+    if not buttons:
+        return None
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=btn["text"], url=btn["url"])]
+            for btn in buttons
+        ]
+    )
+
+
+def admin_broadcast_preview_keyboard(has_buttons: bool) -> InlineKeyboardMarkup:
+    """Controls displayed beneath the broadcast preview for editing and confirmation."""
+    add_label = (
+        "➕ افزودن دکمه شیشه‌ای دیگر"
+        if has_buttons
+        else "➕ افزودن دکمه شیشه‌ای لینک‌دار"
+    )
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text="✅ تایید و ارسال به تاپیک",
+                callback_data="admin:broadcast:confirm",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=add_label,
+                callback_data="admin:broadcast:add_btn",
+            )
+        ],
+    ]
+    if has_buttons:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🗑 حذف دکمه‌های شیشه‌ای",
+                    callback_data="admin:broadcast:clear_btns",
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="✏️ ویرایش متن پیام",
+                callback_data="admin:broadcast:edit_text",
+            ),
+            InlineKeyboardButton(
+                text="❌ انصراف",
+                callback_data="admin:broadcast:cancel",
+            ),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_broadcast_back_to_preview_keyboard() -> InlineKeyboardMarkup:
+    """Return to broadcast preview while adding a button or editing text."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔙 بازگشت به پیش‌نمایش",
+                    callback_data="admin:broadcast:preview",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="❌ انصراف",
+                    callback_data="admin:broadcast:cancel",
+                )
+            ],
+        ]
+    )
