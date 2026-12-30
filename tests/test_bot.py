@@ -45,6 +45,7 @@ def _make_private_message(user: User, text: str = "/start") -> AsyncMock:
     msg.chat = Chat(id=user.id, type=ChatType.PRIVATE)
     msg.text = text
     msg.answer = AsyncMock()
+    msg.edit_reply_markup = AsyncMock()
     return msg
 
 
@@ -536,3 +537,64 @@ async def test_admin_broadcast_cancel_and_clear_buttons(
     await handlers["cb_broadcast_cancel"](cb_cancel, state, db, config)
     assert await state.get_state() is None
     bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_member_cannot_change_tag_via_start_or_callback_after_selection(
+    db: Database, config: Config
+):
+    bot = AsyncMock()
+    bot.get_chat_member = AsyncMock(
+        return_value=SimpleNamespace(status=ChatMemberStatus.MEMBER)
+    )
+    bot.set_chat_member_tag = AsyncMock(return_value=True)
+
+    user = _make_user(610001, username="editor1", full_name="Editor One")
+    await db.record_group_message(user.id, user.username, user.full_name, topic_id=1)
+
+    # 1. Select Prime -> applied and inline keyboard removed
+    cb1 = _make_callback(user, "team:prime")
+    cb1.message.edit_reply_markup = AsyncMock()
+    await handle_team_selection(cb1, bot, db, config)
+    bot.set_chat_member_tag.assert_awaited_once_with(
+        chat_id=config.group_id, user_id=user.id, tag="Prime"
+    )
+    cb1.message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+    # 2. Running /start again does NOT show team buttons
+    start_msg = _make_private_message(user, "/start")
+    await handle_private_start(start_msg, bot, db, config)
+    start_msg.answer.assert_awaited_once()
+    assert "reply_markup" not in start_msg.answer.call_args.kwargs
+    assert "Prime" in start_msg.answer.call_args.args[0]
+
+    # 3. Clicking an old team button cannot change the tag
+    bot.set_chat_member_tag.reset_mock()
+    cb2 = _make_callback(user, "team:vision")
+    cb2.message.edit_reply_markup = AsyncMock()
+    await handle_team_selection(cb2, bot, db, config)
+    bot.set_chat_member_tag.assert_not_awaited()
+    assert cb2.answer.call_args.kwargs.get("show_alert") is True
+    assert (await db.get_member(user.id))["selected_team"] == "prime"
+
+    # 4. Pending user (selected before sending a group msg) is also locked on /start
+    pending_user = _make_user(610002, username="editor2", full_name="Editor Two")
+    cb_pending = _make_callback(pending_user, "team:legacy")
+    cb_pending.message.edit_reply_markup = AsyncMock()
+    await handle_team_selection(cb_pending, bot, db, config)
+
+    start_pending = _make_private_message(pending_user, "/start")
+    await handle_private_start(start_pending, bot, db, config)
+    assert "reply_markup" not in start_pending.answer.call_args.kwargs
+    assert "Legacy" in start_pending.answer.call_args.args[0]
+
+    cb_pending_change = _make_callback(pending_user, "team:davinci")
+    cb_pending_change.message.edit_reply_markup = AsyncMock()
+    await handle_team_selection(cb_pending_change, bot, db, config)
+    assert (await db.get_member(pending_user.id))["selected_team"] == "legacy"
+
+    # 5. If admin explicitly unlocks allow_tag_change="1", /start shows buttons again
+    await db.set_setting("allow_tag_change", "1")
+    start_unlocked = _make_private_message(user, "/start")
+    await handle_private_start(start_unlocked, bot, db, config)
+    assert start_unlocked.answer.call_args.kwargs.get("reply_markup") is not None

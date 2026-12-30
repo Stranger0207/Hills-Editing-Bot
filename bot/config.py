@@ -31,6 +31,7 @@ TEAMS: tuple[Team, ...] = (
 TEAMS_BY_KEY: dict[str, Team] = {team.key: team for team in TEAMS}
 
 DEFAULT_DB_PATH = "data/hec_bot.db"
+DEFAULT_ALLOW_TAG_CHANGE = "0"
 
 
 @dataclass(frozen=True)

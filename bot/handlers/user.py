@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from html import escape
+from typing import Any
+
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import CommandStart
 from aiogram.types import CallbackQuery, Message
 
-from bot.config import Config, TEAMS_BY_KEY
+from bot.config import Config, DEFAULT_ALLOW_TAG_CHANGE, TEAMS_BY_KEY
 from bot.database import Database
 from bot.keyboards import not_member_keyboard, teams_keyboard
 from bot.services import apply_member_tag, is_group_member
@@ -20,7 +23,7 @@ WELCOME_TEXT = (
     "وقت بخیر دوست ادیتورم، لطفا گروهی که داخل هیلز توش هستی رو انتخاب کن"
 )
 TAG_CHANGE_LOCKED_TEXT = (
-    "🔒 تغییر گروه در حال حاضر توسط ادمین‌ها قفل شده است. "
+    "🔒 شما قبلاً گروه خود را انتخاب کرده‌اید و امکان تغییر تگ وجود ندارد. "
     "در صورت نیاز با ادمین‌های گروه هماهنگ کنید."
 )
 
@@ -34,6 +37,43 @@ async def _get_invite_link(db: Database, config: Config) -> str | None:
     if link is not None:
         return link or None
     return config.group_invite_link or None
+
+
+async def _is_tag_change_allowed(db: Database) -> bool:
+    return (await db.get_setting("allow_tag_change", DEFAULT_ALLOW_TAG_CHANGE)) == "1"
+
+
+def _has_existing_selection(member: dict[str, Any] | None) -> bool:
+    if member is None:
+        return False
+    return bool(member.get("selected_team")) or member.get("tag_applied") == 1
+
+
+def _already_selected_text(member: dict[str, Any]) -> str:
+    team_key = member.get("selected_team")
+    team = TEAMS_BY_KEY.get(team_key) if team_key else None
+    display_label = team.label if team else (member.get("tag_text") or "تنظیم‌شده")
+
+    if member.get("tag_applied") == 1:
+        return (
+            f"✅ گروه شما قبلاً روی <b>{escape(display_label)}</b> ثبت شده است و امکان تغییر آن وجود ندارد.\n"
+            "در صورت نیاز به تغییر تگ، با ادمین‌های گروه هماهنگ کنید."
+        )
+
+    return (
+        f"⏳ گروه شما قبلاً روی <b>{escape(display_label)}</b> ثبت شده و در انتظار اولین پیام شما در گروه است.\n"
+        "فقط کافیه یک پیام توی گروه ارسال کنید تا ممبر تگ رو دریافت کنید!\n"
+        "🔒 امکان تغییر گروه وجود ندارد؛ در صورت نیاز با ادمین‌های گروه هماهنگ کنید."
+    )
+
+
+async def _clear_inline_keyboard(message: Message | None) -> None:
+    if message is None:
+        return
+    try:
+        await message.edit_reply_markup(reply_markup=None)
+    except TelegramAPIError:
+        pass
 
 
 @router.message(CommandStart())
@@ -55,6 +95,13 @@ async def handle_private_start(
         return
 
     await db.upsert_user(user.id, user.username, user.full_name)
+    existing = await db.get_member(user.id)
+    allow_change = await _is_tag_change_allowed(db)
+    if not allow_change and _has_existing_selection(existing):
+        assert existing is not None
+        await message.answer(_already_selected_text(existing))
+        return
+
     await message.answer(WELCOME_TEXT, reply_markup=teams_keyboard())
 
 
@@ -70,6 +117,19 @@ async def handle_check_membership(
         return
 
     await db.upsert_user(user.id, user.username, user.full_name)
+    existing = await db.get_member(user.id)
+    allow_change = await _is_tag_change_allowed(db)
+    if not allow_change and _has_existing_selection(existing):
+        assert existing is not None
+        locked_text = _already_selected_text(existing)
+        if callback.message is not None:
+            try:
+                await callback.message.edit_text(locked_text)
+            except TelegramAPIError:
+                await callback.message.answer(locked_text)
+        await callback.answer("✅ عضویت شما تایید شد!")
+        return
+
     if callback.message is not None:
         try:
             await callback.message.edit_text(
@@ -106,16 +166,13 @@ async def handle_team_selection(
         return
 
     existing = await db.get_member(user.id)
-    allow_change = (await db.get_setting("allow_tag_change", "1")) == "1"
-    if (
-        existing is not None
-        and existing.get("tag_applied") == 1
-        and existing.get("selected_team") != team.key
-        and not allow_change
-    ):
+    allow_change = await _is_tag_change_allowed(db)
+    if not allow_change and _has_existing_selection(existing):
+        await _clear_inline_keyboard(callback.message)
         await callback.answer(TAG_CHANGE_LOCKED_TEXT, show_alert=True)
         return
 
+    had_previous_selection = _has_existing_selection(existing)
     member = await db.set_selected_team(
         user.id, user.username, user.full_name, team.key
     )
@@ -131,6 +188,8 @@ async def handle_team_selection(
             f"✅ تاییده! گروه {team.label} برات ثبت شد.\n"
             "فقط کافیه یک پیام توی گروه ارسال کنید تا ممبر تگ رو دریافت کنید!"
         )
+        if not allow_change:
+            await _clear_inline_keyboard(callback.message)
         if callback.message is not None:
             await callback.message.answer(pending_text)
         await callback.answer("ثبت شد؛ منتظر اولین پیام شما در گروه")
@@ -146,6 +205,8 @@ async def handle_team_selection(
         actor="user",
     )
     if ok:
+        if not allow_change:
+            await _clear_inline_keyboard(callback.message)
         success_text = (
             f"✅ ثبت و تایید شد! گروه {team.label} با موفقیت روی ممبر تگت در گروه ثبت شد."
         )
@@ -153,6 +214,8 @@ async def handle_team_selection(
             await callback.message.answer(success_text)
         await callback.answer("✅ ممبر تگ ثبت شد!")
     else:
+        if not had_previous_selection:
+            await db.clear_tag(user.id)
         if callback.message is not None:
             await callback.message.answer(error_msg)
         await callback.answer("خطا در ثبت ممبر تگ", show_alert=True)

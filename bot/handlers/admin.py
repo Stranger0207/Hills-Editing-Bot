@@ -13,7 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
-from bot.config import Config, TEAMS, TEAMS_BY_KEY
+from bot.config import Config, DEFAULT_ALLOW_TAG_CHANGE, TEAMS, TEAMS_BY_KEY
 from bot.database import Database
 from bot.keyboards import (
     admin_back_keyboard,
@@ -72,7 +72,9 @@ class IsAdminFilter(BaseFilter):
 
 
 async def _admin_home_text(db: Database, config: Config) -> tuple[str, bool]:
-    allow_change = (await db.get_setting("allow_tag_change", "1")) == "1"
+    allow_change = (
+        await db.get_setting("allow_tag_change", DEFAULT_ALLOW_TAG_CHANGE)
+    ) == "1"
     log_topic = await db.get_setting("log_topic_id", "off")
     invite_link = await db.get_setting("group_invite_link")
     if invite_link is None:
@@ -432,7 +434,7 @@ def create_admin_router(admin_ids: frozenset[int]) -> Router:
     async def cb_admin_toggle_change(
         callback: CallbackQuery, db: Database, config: Config
     ) -> None:
-        current = await db.get_setting("allow_tag_change", "1")
+        current = await db.get_setting("allow_tag_change", DEFAULT_ALLOW_TAG_CHANGE)
         new_val = "0" if current == "1" else "1"
         await db.set_setting("allow_tag_change", new_val)
 
