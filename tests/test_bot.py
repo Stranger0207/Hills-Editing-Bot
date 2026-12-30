@@ -27,6 +27,7 @@ from bot.handlers.user import (
     handle_private_start,
     handle_team_selection,
 )
+from bot.keyboards import teams_keyboard
 from bot.services import MAX_TAG_LENGTH, apply_member_tag
 from bot.welcome_messages import (
     WELCOME_MESSAGES,
@@ -598,3 +599,31 @@ async def test_member_cannot_change_tag_via_start_or_callback_after_selection(
     start_unlocked = _make_private_message(user, "/start")
     await handle_private_start(start_unlocked, bot, db, config)
     assert start_unlocked.answer.call_args.kwargs.get("reply_markup") is not None
+
+
+def test_teams_keyboard_has_premium_emojis_and_checkerboard_styles():
+    expected_emojis = {
+        "prime": "5884137579573421194",
+        "davinci": "5884457477327562905",
+        "infinity": "5884412255616900187",
+        "dynasty": "5883975405903290700",
+        "vanguard": "5884445756361811515",
+        "legacy": "5884030158146381237",
+        "aventra": "5884022616183809515",
+        "vision": "5884099126731219427",
+    }
+    markup = teams_keyboard()
+    assert len(markup.inline_keyboard) == 4
+    expected_styles = [
+        ["success", "primary"],
+        ["primary", "success"],
+        ["success", "primary"],
+        ["primary", "success"],
+    ]
+    for row_idx, row in enumerate(markup.inline_keyboard):
+        assert len(row) == 2
+        for col_idx, btn in enumerate(row):
+            team_key = btn.callback_data.split(":", 1)[1]
+            assert btn.icon_custom_emoji_id == expected_emojis[team_key]
+            assert btn.style == expected_styles[row_idx][col_idx]
+            assert btn.text == TEAMS_BY_KEY[team_key].tag

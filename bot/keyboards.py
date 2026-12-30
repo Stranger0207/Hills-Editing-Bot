@@ -2,21 +2,33 @@
 
 from __future__ import annotations
 
+from aiogram.enums import ButtonStyle
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.config import TEAMS
 
 
+def _checkerboard_team_style(row_idx: int, col_idx: int) -> str:
+    """Alternate green (success) and blue (primary) in a checkerboard grid."""
+    return (
+        ButtonStyle.SUCCESS
+        if (row_idx + col_idx) % 2 == 0
+        else ButtonStyle.PRIMARY
+    )
+
+
 def teams_keyboard() -> InlineKeyboardMarkup:
-    """8 community sub-group buttons arranged in 2 columns x 4 rows."""
+    """8 community sub-group buttons arranged in 2 columns x 4 rows with custom emoji & checkerboard colors."""
     rows: list[list[InlineKeyboardButton]] = []
-    for i in range(0, len(TEAMS), 2):
+    for row_idx, i in enumerate(range(0, len(TEAMS), 2)):
         row = [
             InlineKeyboardButton(
-                text=team.label,
+                text=team.tag,
                 callback_data=f"team:{team.key}",
+                icon_custom_emoji_id=team.icon_custom_emoji_id,
+                style=_checkerboard_team_style(row_idx, col_idx),
             )
-            for team in TEAMS[i : i + 2]
+            for col_idx, team in enumerate(TEAMS[i : i + 2])
         ]
         rows.append(row)
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -126,13 +138,15 @@ def admin_back_keyboard() -> InlineKeyboardMarkup:
 def admin_teams_keyboard() -> InlineKeyboardMarkup:
     """Team selector for inspecting members per team."""
     rows: list[list[InlineKeyboardButton]] = []
-    for i in range(0, len(TEAMS), 2):
+    for row_idx, i in enumerate(range(0, len(TEAMS), 2)):
         row = [
             InlineKeyboardButton(
-                text=team.label,
+                text=team.tag,
                 callback_data=f"admin:team:{team.key}",
+                icon_custom_emoji_id=team.icon_custom_emoji_id,
+                style=_checkerboard_team_style(row_idx, col_idx),
             )
-            for team in TEAMS[i : i + 2]
+            for col_idx, team in enumerate(TEAMS[i : i + 2])
         ]
         rows.append(row)
     rows.append(
@@ -165,13 +179,15 @@ def admin_pending_keyboard(pending_members: list[dict]) -> InlineKeyboardMarkup:
 def admin_manual_target_keyboard(target_user_id: int) -> InlineKeyboardMarkup:
     """Keyboard for manually assigning a team, custom tag, or removing a user's tag."""
     rows: list[list[InlineKeyboardButton]] = []
-    for i in range(0, len(TEAMS), 2):
+    for row_idx, i in enumerate(range(0, len(TEAMS), 2)):
         row = [
             InlineKeyboardButton(
-                text=team.label,
+                text=team.tag,
                 callback_data=f"admin:setteam:{target_user_id}:{team.key}",
+                icon_custom_emoji_id=team.icon_custom_emoji_id,
+                style=_checkerboard_team_style(row_idx, col_idx),
             )
-            for team in TEAMS[i : i + 2]
+            for col_idx, team in enumerate(TEAMS[i : i + 2])
         ]
         rows.append(row)
     rows.append(

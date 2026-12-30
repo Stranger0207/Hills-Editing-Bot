@@ -15,17 +15,58 @@ class Team:
     key: str
     label: str
     tag: str
+    icon_custom_emoji_id: str
 
 
 TEAMS: tuple[Team, ...] = (
-    Team(key="prime", label="Prime💥", tag="Prime"),
-    Team(key="davinci", label="Davinci 👨🏻🎨", tag="Davinci"),
-    Team(key="infinity", label="Infinity ♾️", tag="Infinity"),
-    Team(key="dynasty", label="Dynasty 🏛", tag="Dynasty"),
-    Team(key="vanguard", label="Vanguard 🛡", tag="Vanguard"),
-    Team(key="legacy", label="Legacy 🔥", tag="Legacy"),
-    Team(key="aventra", label="Aventra 🧭", tag="Aventra"),
-    Team(key="vision", label="Vision 👁", tag="Vision"),
+    Team(
+        key="prime",
+        label="Prime💥",
+        tag="Prime",
+        icon_custom_emoji_id="5884137579573421194",
+    ),
+    Team(
+        key="davinci",
+        label="Davinci 👨🏻🎨",
+        tag="Davinci",
+        icon_custom_emoji_id="5884457477327562905",
+    ),
+    Team(
+        key="infinity",
+        label="Infinity ♾️",
+        tag="Infinity",
+        icon_custom_emoji_id="5884412255616900187",
+    ),
+    Team(
+        key="dynasty",
+        label="Dynasty 🏛",
+        tag="Dynasty",
+        icon_custom_emoji_id="5883975405903290700",
+    ),
+    Team(
+        key="vanguard",
+        label="Vanguard 🛡",
+        tag="Vanguard",
+        icon_custom_emoji_id="5884445756361811515",
+    ),
+    Team(
+        key="legacy",
+        label="Legacy 🔥",
+        tag="Legacy",
+        icon_custom_emoji_id="5884030158146381237",
+    ),
+    Team(
+        key="aventra",
+        label="Aventra 🧭",
+        tag="Aventra",
+        icon_custom_emoji_id="5884022616183809515",
+    ),
+    Team(
+        key="vision",
+        label="Vision 👁",
+        tag="Vision",
+        icon_custom_emoji_id="5884099126731219427",
+    ),
 )
 
 TEAMS_BY_KEY: dict[str, Team] = {team.key: team for team in TEAMS}
